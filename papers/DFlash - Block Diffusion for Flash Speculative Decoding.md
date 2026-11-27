@@ -52,7 +52,7 @@ O_{\mathrm{head}}=\operatorname{softmax}_{\mathrm{key}}
 V_{\mathrm{head}}.
 $$
 
-各 head 合并后，经 attention 输出投影、残差和 MLP 更新块状态。上下文只走 K/V 分支，草稿层的输出仍然只有当前块那么长。最后取掩码位置的输出，复用目标模型的 LM head。每个掩码位置的词表 logits 预测的是**这个掩码位置本身**。greedy 时逐位置取 argmax，一次得到全部候选 $y_1,\ldots,y_K$，其中 $K$ 是掩码数。 [论文附录 A.3](https://arxiv.org/html/2602.06036v2#A1.SS3)
+各 head 合并后，经 attention 输出投影、残差和 MLP 更新块状态。上下文只走 K/V 分支，草稿层的输出仍然只有当前块那么长。最后取掩码位置的输出，复用目标模型的 LM head。每个掩码位置的词表 logits 预测的是**这个掩码位置本身**。$K$ 个掩码位置的 logits 一次算出。greedy 时每行取 argmax，采样时每行按自己的词表分布抽一个 token，两种方式都能并行得到 $y_1,\ldots,y_K$。论文表 1 报告了温度为 0 和 1 的结果。[论文 §4.1 与表 1](https://arxiv.org/html/2602.06036v2#S4.SS1)
 
 **③ 目标模型一次因果前向验证候选**。目标模型复用自己的前缀缓存，输入 $[a,y_1,\ldots,y_K]$。令 $z_j$ 是这次前向在块内第 $j$ 行的 logits，行号从 0 开始。自回归 logits 总是预测下一个位置，所以 anchor 的 $z_0$ 验证 $y_1$，$y_1$ 的 $z_1$ 验证 $y_2$，依此类推。greedy 路径从左到右接受所有连续匹配的候选，设共接受了 $r$ 个。
 
@@ -109,3 +109,9 @@ $$
 原始 Transformer 的多头注意力也按单个 head 缩放，论文把单头 Q/K 宽度记作 $d_k$。以 base 模型为例，每个 head 将 512 维的 hidden state 投影成 64 维的 query 和 key。每个 head 独立计算 $q^\top k/\sqrt{64}$，也就是将自己的点积除以 8，再做 softmax。8 个 head 各自对 value 加权求和，之后才拼接输出。[Attention Is All You Need §3.2.1–3.2.2](https://arxiv.org/html/1706.03762v7#S3.SS2.SSS1)
 
 [[MLA]] 的原始论文 DeepSeek-V2 在 §2.1.1 式 (1) 前明确把 $d_h$ 定义为 “the dimension per head”，式 (7) 给出了对应的缩放。Kimi K3 在 §2.1.1 的 KDA 开头也区分了这两个层次，用 $d$ 表示模型隐藏宽度，用 $d_k$ 表示单个 head 的 Q/K 宽度。它的 §2.1.2 才开始讲 Gated MLA。[DeepSeek-V2 §2.1.1](https://arxiv.org/html/2405.04434v5#S2.SS1.SSS1)、[Kimi K3 §2.1.1](https://arxiv.org/html/2607.24653v2#S2.SS1.SSS1)
+
+### 掩码位置能按温度采样吗？采样后怎样验证？
+
+可以。给定同一份上下文和 anchor，草稿一次前向就得到 $K$ 行词表 logits。官方实现可对每行应用温度、top-k 和 top-p，得到该位置实际用于起草的分布 $q_j$，再并行抽出 $y_j\sim q_j$。这三种参数怎样改变一行概率，见 [[Token-Sampling]]。[DFlash 推理实现](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
+
+目标模型仍一次前向验证整块。记 $p_j$ 为目标模型在已确认前缀、anchor 和前面候选 $y_1,\ldots,y_{j-1}$ 下，应用目标采样设置后的分布。在前面候选均已接受的条件下，第 $j$ 个候选以 $\min(1,p_j(y_j)/q_j(y_j))$ 的概率被接受。首次拒绝时，从归一化的 $\max(p_j-q_j,0)$ 中抽一个替代 token，结束本轮。若全部接受，则从目标模型末行的分布中再抽一个 token。这样最终输出服从目标模型在指定采样设置下的分布。[官方实现中的拒绝采样](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
