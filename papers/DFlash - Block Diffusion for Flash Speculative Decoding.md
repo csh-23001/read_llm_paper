@@ -106,4 +106,6 @@ $$
 
 本笔记中，$d$ 是一个 token 进入草稿层时的隐藏向量宽度，$d_h$ 是一个 head 的 query 或 key 向量宽度。从 $Q_i$ 的形状 $[B,h_q,S,d_h]$ 看，固定一条请求、一个 head 和一个位置，剩下的就是长度为 $d_h$ 的 query。它与同一 head 的一个 key 做点积时沿这 $d_h$ 个分量求和，所以注意力缩放用 $\sqrt{d_h}$。
 
+原始 Transformer 的多头注意力也按单个 head 缩放，论文把单头 Q/K 宽度记作 $d_k$。以 base 模型为例，每个 head 将 512 维的 hidden state 投影成 64 维的 query 和 key。每个 head 独立计算 $q^\top k/\sqrt{64}$，也就是将自己的点积除以 8，再做 softmax。8 个 head 各自对 value 加权求和，之后才拼接输出。[Attention Is All You Need §3.2.1–3.2.2](https://arxiv.org/html/1706.03762v7#S3.SS2.SSS1)
+
 [[MLA]] 的原始论文 DeepSeek-V2 在 §2.1.1 式 (1) 前明确把 $d_h$ 定义为 “the dimension per head”，式 (7) 给出了对应的缩放。Kimi K3 在 §2.1.1 的 KDA 开头也区分了这两个层次，用 $d$ 表示模型隐藏宽度，用 $d_k$ 表示单个 head 的 Q/K 宽度。它的 §2.1.2 才开始讲 Gated MLA。[DeepSeek-V2 §2.1.1](https://arxiv.org/html/2405.04434v5#S2.SS1.SSS1)、[Kimi K3 §2.1.1](https://arxiv.org/html/2607.24653v2#S2.SS1.SSS1)
