@@ -101,3 +101,9 @@ $$
 后续读到加速比可回看 §3.1–3.2，读到训练可对照图 4 和 §4.2。 [论文原文](https://arxiv.org/abs/2602.06036)
 
 ## 阅读答疑
+
+### 注意力公式里的 $d_h$ 是每个 head 的维度，还是整个 hidden state 的维度？
+
+本笔记中，$d$ 是一个 token 进入草稿层时的隐藏向量宽度，$d_h$ 是一个 head 的 query 或 key 向量宽度。从 $Q_i$ 的形状 $[B,h_q,S,d_h]$ 看，固定一条请求、一个 head 和一个位置，剩下的就是长度为 $d_h$ 的 query。它与同一 head 的一个 key 做点积时沿这 $d_h$ 个分量求和，所以注意力缩放用 $\sqrt{d_h}$。
+
+[[MLA]] 的原始论文 DeepSeek-V2 在 §2.1.1 式 (1) 前明确把 $d_h$ 定义为 “the dimension per head”，式 (7) 给出了对应的缩放。Kimi K3 在 §2.1.1 的 KDA 开头也区分了这两个层次，用 $d$ 表示模型隐藏宽度，用 $d_k$ 表示单个 head 的 Q/K 宽度。它的 §2.1.2 才开始讲 Gated MLA。[DeepSeek-V2 §2.1.1](https://arxiv.org/html/2405.04434v5#S2.SS1.SSS1)、[Kimi K3 §2.1.1](https://arxiv.org/html/2607.24653v2#S2.SS1.SSS1)
