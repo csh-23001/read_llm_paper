@@ -172,3 +172,7 @@ $$
 可以。给定同一份上下文和 anchor，草稿一次前向就得到 $K$ 行词表 logits。官方实现可对每行应用温度、top-k 和 top-p，得到该位置实际用于起草的分布 $q_j$，再并行抽出 $y_j\sim q_j$。这三种参数怎样改变一行概率，见 [[Token-Sampling]]。[DFlash 推理实现](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
 
 目标模型仍一次前向验证整块。记 $p_j$ 为目标模型在已确认前缀、anchor 和前面候选 $y_1,\ldots,y_{j-1}$ 下，应用目标采样设置后的分布。在前面候选均已接受的条件下，第 $j$ 个候选以 $\min(1,p_j(y_j)/q_j(y_j))$ 的概率被接受。首次拒绝时，从归一化的 $\max(p_j-q_j,0)$ 中抽一个替代 token，结束本轮。若全部接受，则从目标模型末行的分布中再抽一个 token。这样最终输出服从目标模型在指定采样设置下的分布。[官方实现中的拒绝采样](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
+
+### 已接受的 $r$ 个候选 token，它们的主模型 K/V 是什么时候算的？
+
+就在本轮验证的那次前向里。主模型一次读入 $[a,y_1,\ldots,y_K]$，在各层为每个输入位置计算 K/V。验证第 $j$ 个候选 $y_j$ 用的是**前一位置**的 logits，保存 $y_j$ 的 K/V 取的是 **$y_j$ 自己的输入位置**。因果注意力保证 $y_j$ 的表示只依赖当前位置及其前缀。确定前 $r$ 个候选被接受后，主模型直接保留这 $r$ 个位置已经算好的 K/V，裁掉后续候选即可。[官方推理解码循环](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
