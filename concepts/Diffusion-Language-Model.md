@@ -4,6 +4,7 @@ aliases:
   - DLM
   - diffusion language model
   - diffusion LM
+url: https://arxiv.org/abs/2406.07524
 tags:
   - diffusion
   - language-model
@@ -36,6 +37,21 @@ graph TD
 - 直接在 token 空间上做扩散。代表：D3PM（Austin 2021）、MDLM（Sahoo 2024）、Duo（Sahoo 2025）、E2D2（Arriola 2025）。
 - 通常用 `[MASK]` 吸收态或均匀分类转移核。
 - 目前**经验性能最强**，但与图像扩散技术栈断裂（[[Classifier-Free-Guidance]] 在离散空间上效果有限）。
+
+#### 吸收态掩码的前向过程
+
+设第 $j$ 个位置的原始 token 为 $x^j$，加噪 $t$ 步后该位置的 ID 为 $z_t^j$，初始 $z_0^j=x^j$。记掩码 ID 为 $M$。每一步对各个待加噪的位置独立操作。从第 $t-1$ 步走到第 $t$ 步时，可见 token 以概率 $\beta_t$ 变成 $M$，已遮住的位置始终保持 $M$，所以称 $M$ 为**吸收态**。[MDLM §3.2.1](https://arxiv.org/html/2406.07524v2#S3.SS2.SSS1)
+
+一个 token 到第 $t$ 步仍可见，意味着它躲过了此前的每一次遮盖。把各步的**保留概率**相乘，就能算出它仍可见的概率，取补数就得到累计掩码概率。
+
+$$
+\Pr(z_t^j=x^j\mid z_0^j=x^j)
+=\prod_{s=1}^{t}(1-\beta_s),\qquad
+\Pr(z_t^j=M\mid z_0^j=x^j)
+=1-\prod_{s=1}^{t}(1-\beta_s).
+$$
+
+这也给出了训练时的直接采样方法。若只需要第 $t$ 步的样本，可从干净序列出发，对每个位置按右式的累计概率独立遮盖，一次得到与逐步加噪在第 $t$ 步相同的分布。[[DFlash]] 采用其中的全掩码后缀作为训练输入，保留已知 anchor，一次预测其余所有位置。[DFlash §4.2](https://arxiv.org/html/2602.06036v2#S4.SS2)
 
 ### 2. 连续空间 DLM
 
