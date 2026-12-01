@@ -21,7 +21,7 @@ DFlash 用轻量块扩散模型在一次前向中并行提出多个候选 token�
 
 ## 1. 推理
 
-图 2 有两路输入。蓝色是目标模型前缀的融合特征，为草稿的每一层提供 K/V。黄色是目标模型刚选出的一个 token，叫 **anchor**。它和绿色的掩码 token 一起组成当前块。首轮的 anchor 来自 prefill 的最后一个位置，之后每轮的 anchor 来自上一轮验证。下文按图 2 的全上下文、块内双向注意力讲解，验证以 temperature = 0 的 greedy 路径为例，考虑完整一轮。 [论文 §4.1](https://arxiv.org/html/2602.06036v2#S4.SS1)
+图 2 有两路输入。蓝色是目标模型前缀的融合特征，为草稿的每一层提供 K/V。黄色是目标模型刚选出的一个 token，叫 **anchor**。它和绿色的掩码 token 一起组成当前块。首轮的 anchor 来自 prefill 的最后一个位置，之后每轮的 anchor 来自上一轮验证。下文按图 2 的全上下文、块内双向注意力讲解，并分别说明 greedy 和随机采样怎样验证一个完整块。[论文 §4.1](https://arxiv.org/html/2602.06036v2#S4.SS1)
 
 ### 1.1 数据流与关键公式
 
@@ -54,15 +54,42 @@ $$
 
 各 head 合并后，经 attention 输出投影、残差和 MLP 更新块状态。上下文只走 K/V 分支，草稿层的输出仍然只有当前块那么长。最后取掩码位置的输出，复用目标模型的 LM head。每个掩码位置的词表 logits 预测的是**这个掩码位置本身**。$K$ 个掩码位置的 logits 一次算出。greedy 时每行取 argmax，采样时每行按自己的词表分布抽一个 token，两种方式都能并行得到 $y_1,\ldots,y_K$。论文表 1 报告了温度为 0 和 1 的结果。[论文 §4.1 与表 1](https://arxiv.org/html/2602.06036v2#S4.SS1)
 
-**③ 目标模型一次因果前向验证候选**。目标模型复用自己的前缀缓存，输入 $[a,y_1,\ldots,y_K]$。令 $z_j$ 是这次前向在块内第 $j$ 行的 logits，行号从 0 开始。自回归 logits 总是预测下一个位置，所以 anchor 的 $z_0$ 验证 $y_1$，$y_1$ 的 $z_1$ 验证 $y_2$，依此类推。greedy 路径从左到右接受所有连续匹配的候选，设共接受了 $r$ 个。
+**③ 目标模型一次因果前向验证候选**。草稿已经提出 $y_1,\ldots,y_K$。目标模型复用前缀缓存，输入 $[a,y_1,\ldots,y_K]$，一次算出 $z_0,\ldots,z_K$ 共 $K+1$ 行词表 logits。验证 $y_j$ 读的是 $z_{j-1}$。这一行已经看见 anchor 和 $y_1,\ldots,y_{j-1}$，预测的正是第 $j$ 个候选所在的位置。记 $A_j=1$ 为该位置通过检验，$A_j=0$ 为未通过。
+
+**Greedy 检验**。取目标模型在这一行的最高分 token，与草稿 ID 比较。
 
 $$
-\hat y_j = \arg\max_v z_{j-1,v}\quad(1\le j\le K),
-\qquad
-a_{\mathrm{next}} = \arg\max_v z_{r,v}.
+\hat y_j=\arg\max_{v\in\mathcal V} z_{j-1,v},
+\qquad A_j=\mathbf 1\{y_j=\hat y_j\}.
 $$
 
-首个不匹配位置由 $a_{\mathrm{next}}$ 填上，后面的草稿都丢弃。如果全部匹配，$z_K$ 还能再选出一个额外 token。两种情况都是在已经确定的 $a$ 后面新增 $r+1$ 个 token。 [官方推理解码循环](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
+**随机采样检验**。令 $p_j$ 为对 $z_{j-1}$ 应用目标采样设置后得到的分布，$q_j$ 为草稿在第 $j$ 个掩码位置实际抽取 $y_j$ 时使用的分布。两边都要计入各自的温度、top-k、top-p 和重新归一化。只取这两个分布对**同一个候选 $y_j$** 给出的概率，计算接受率 $\alpha_j$。每个位置独立抽一个均匀随机数 $u_j$。
+
+$$
+\alpha_j=\min\!\left(1,\frac{p_j(y_j)}{q_j(y_j)}\right),
+\qquad u_j\sim\mathrm{Uniform}[0,1),
+\qquad A_j=\mathbf 1\{u_j<\alpha_j\}.
+$$
+
+因为 $y_j$ 已从 $q_j$ 中抽出，分母大于零。若 $p_j(y_j)\ge q_j(y_j)$，候选一定通过。若草稿给该 token 的概率过高，目标模型就按二者的比例接受它。[DFlash 官方验证实现](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
+
+**截断点由第一次失败决定**。设 $J$ 是第一个未通过的位置，全部通过时约定 $J=K+1$。接受的候选数为 $r=J-1$。代码用前缀连乘计算同一个量。
+
+$$
+J=\min\bigl(\{j\in\{1,\ldots,K\}:A_j=0\}\cup\{K+1\}\bigr),
+\qquad r=J-1=\sum_{j=1}^{K}\prod_{i=1}^{j}A_i.
+$$
+
+例如 $(A_1,A_2,A_3)=(1,0,1)$ 的前缀连乘是 $(1,0,0)$，因此只保留 $y_1$。一旦替换 $y_2$，原来验证 $y_3$ 的那一行仍以旧 $y_2$ 为条件，必须随旧后缀一起丢弃。
+
+**确定下一个 anchor**。若 $J\le K$，在第 $J$ 个位置补一个 token。greedy 直接取 $\hat y_J$。随机采样从修正分布 $\rho_J$ 抽取，优先补足目标分布中被草稿低估的概率。其中 $[x]_+=\max(x,0)$。
+
+$$
+\rho_J(v)=\frac{[p_J(v)-q_J(v)]_+}
+{\sum_{w\in\mathcal V}[p_J(w)-q_J(w)]_+}.
+$$
+
+若全部通过，则用末行 $z_K$ 对应的目标分布选出额外 token（greedy 取最大项，采样按概率抽取）。两条路径都在原 anchor 后写入 $[y_1,\ldots,y_r,a_{\mathrm{next}}]$，完整一轮推进 $r+1$ 个位置。修正后仍服从目标分布的推导见 [[Speculative-Sampling]]。[官方解码循环](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
 
 **④ 更新缓存，进入下一轮**。目标模型本轮处理了整个验证块，只保留 $[a,y_1,\ldots,y_r]$ 对应的新增 K/V。同一批位置的目标层隐藏状态供下一轮融合和注入，之前前缀的草稿 K/V 可继续复用。当前块的临时草稿 K/V 用完即丢弃，下一轮需要的是根据目标模型实际处理结果得到的上下文 K/V。$a_{\mathrm{next}}$ 已由目标模型选出，将作为下一块的首位，其隐藏状态在下一轮目标验证时计算。 [官方推理解码循环](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
 
@@ -198,7 +225,10 @@ $$
 
 可以。给定同一份上下文和 anchor，草稿一次前向就得到 $K$ 行词表 logits。官方实现可对每行应用温度、top-k 和 top-p，得到该位置实际用于起草的分布 $q_j$，再并行抽出 $y_j\sim q_j$。这三种参数怎样改变一行概率，见 [[Token-Sampling]]。[DFlash 推理实现](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
 
-目标模型仍一次前向验证整块。记 $p_j$ 为目标模型在已确认前缀、anchor 和前面候选 $y_1,\ldots,y_{j-1}$ 下，应用目标采样设置后的分布。在前面候选均已接受的条件下，第 $j$ 个候选以 $\min(1,p_j(y_j)/q_j(y_j))$ 的概率被接受。首次拒绝时，从归一化的 $\max(p_j-q_j,0)$ 中抽一个替代 token，结束本轮。若全部接受，则从目标模型末行的分布中再抽一个 token。这样最终输出服从目标模型在指定采样设置下的分布。[官方实现中的拒绝采样](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
+以 §1.1 步骤③的随机采样检验为例。假设 $y_1$ 已通过，第二个位置的词表为 $(A,B,C)$，草稿分布 $q_2=(0.5,0.3,0.2)$，目标分布 $p_2=(0.2,0.5,0.3)$，草稿抽中了 $y_2=A$。它的接受率是 $0.2/0.5=0.4$。
+
+- 若抽到 $u_2=0.3$，就接受 $A$，继续检查 $y_3$。
+- 若抽到 $u_2=0.7$，就在第二个位置截断，只保留 $y_1$。差值 $p_2-q_2=(-0.3,0.2,0.1)$ 取正部并归一化后为 $(0,2/3,1/3)$，因此用 $B$ 或 $C$ 替换 $A$，作为下一轮的 anchor。[官方实现中的拒绝采样](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
 
 ### 已接受的 $r$ 个候选 token，它们的主模型 K/V 是什么时候算的？
 
