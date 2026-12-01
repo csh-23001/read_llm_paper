@@ -134,6 +134,8 @@ w_k &= \exp\!\left(-\frac{k-1}{\gamma}\right),\\
 \end{aligned}
 $$
 
+这里的监督是**硬标签**。令 $y=x_{a+k}$，即目标模型生成的回答在该位置实际记录的 token ID。它在数学上等价于 one-hot 分布 $p(v)=\mathbf 1[v=y]$，实现中可直接把整数 ID 传给交叉熵。公式里取对数的 $q_{a,k}(y)$ 是**草稿模型**给这个 token 的概率。若改用目标模型的整行词表概率 $p_{\mathrm{target}}(v)$ 作软标签，单位置损失才会变成 $-\sum_v p_{\mathrm{target}}(v)\log q_{a,k}(v)$。[论文 §5 的数据构造](https://arxiv.org/html/2602.06036v2#S5)、[NeMo 的 DFlash 训练实现](https://github.com/NVIDIA-NeMo/Automodel/blob/main/nemo_automodel/components/speculative/dflash/core.py)
+
 第一个掩码的权重是 1，第二个是 $e^{-1/\gamma}$。这样加权是因为推理时按前缀接受候选。第一个候选一旦被拒绝，这一轮后面的预测即使猜对，也无法延长接受前缀。对各块的有效掩码位置汇总损失并反传，更新草稿网络。目标模型及共享的 embedding、LM head 保持冻结。[论文 §4.2，式 (4)](https://arxiv.org/html/2602.06036v2#S4.SS2)
 
 附录 A.1 的配置为每条序列抽取 512 个 anchor，训练 6 个 epoch。优化器使用 AdamW，学习率为 $6\times10^{-4}$，前 4% 的训练步用于 warmup，随后按余弦调度。块长为 16、10、8 时，$\gamma$ 分别取 7、5、4。[论文附录 A.1](https://arxiv.org/html/2602.06036v2#A1.SS1)
