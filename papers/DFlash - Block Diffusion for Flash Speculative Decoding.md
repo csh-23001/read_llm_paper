@@ -66,6 +66,21 @@ $$
 
 **④ 更新缓存，进入下一轮**。目标模型本轮处理了整个验证块，只保留 $[a,y_1,\ldots,y_r]$ 对应的新增 K/V。同一批位置的目标层隐藏状态供下一轮融合和注入，之前前缀的草稿 K/V 可继续复用。当前块的临时草稿 K/V 用完即丢弃，下一轮需要的是根据目标模型实际处理结果得到的上下文 K/V。$a_{\mathrm{next}}$ 已由目标模型选出，将作为下一块的首位，其隐藏状态在下一轮目标验证时计算。 [官方推理解码循环](https://github.com/z-lab/dflash/blob/main/dflash/model.py)
 
+#### 块扩散体现在哪里？跟着图 2 算一次去噪
+
+DFlash 把 [[Diffusion-Language-Model]] 中的**离散掩码去噪**用在草稿阶段。“噪声”指待预测位置上的 token 身份被一个特殊 ID 取代，记这个 ID 为 $M$。图 2 中，目标模型读过前缀 “Diffusion is good”，选出首个 token “for”。这个已知 token 就是 anchor $a$。块中剩余的三个位置都从掩码开始。[论文 §4.1 与图 2](https://arxiv.org/html/2602.06036v2#S4.SS1)
+
+1. **训练时构造带噪输入**。设干净块为 $b=(a,y_1,y_2,y_3)$。保留首位，把三个后续 token 一起替换为 $M$，得到 $\tilde b=(a,M,M,M)$。草稿看到的是 $\tilde b$ 和 anchor 之前的目标上下文特征 $C$，三个原始 ID 留作各自位置的交叉熵标签。训练时随机抽取 anchor 的位置，每个块都遮住 anchor 后的全部待预测位置。[论文 §4.2 与图 4](https://arxiv.org/html/2602.06036v2#S4.SS2)
+2. **推理时从掩码块直接计算三个预测**。此时 $y_1,y_2,y_3$ 仍未知，直接以 $\tilde b=(\text{for},M,M,M)$ 为输入。令 $E$ 为共享的 token embedding，$f_\theta$ 为草稿 Transformer。它读取四个块内位置和各层注入的前缀 K/V，输出这些位置的最终隐藏向量。按单块、行向量记法，
+
+   $$
+   (h_0,h_1,h_2,h_3)=f_\theta(E(\tilde b),C),\qquad
+   q_j=\operatorname{softmax}(h_jW_{\mathrm{LM}}),\quad j=1,2,3.
+   $$
+
+   三个 $M$ 查到同一个 embedding，但处于三个不同的位置。块内双向注意力让每个位置结合自身位置信息、anchor、前缀和同块其他位置的隐藏状态。$q_1,q_2,q_3$ 在**同一次前向**中产生，计算 $q_2$ 时也无需先选出第一个候选。
+3. **把分布读回 token，结束本块去噪**。每个位置从自己的 $q_j$ 取 argmax 或采样。图 2 的示意输出是 $(\text{for},\text{speculative},\text{decoding},\mathrm{EOS})$，其中 “for” 直接沿用，后面三项是草稿候选。多步去噪会对同一块反复调用草稿网络。DFlash 为缩短起草耗时，用**一次草稿前向**完成从三个掩码到三个候选的恢复。多层 Transformer 都在这一步内部依次更新隐藏状态。接下来的目标模型前向负责验证候选。若生成继续，下一轮围绕新 anchor 构造一个新的掩码块。[论文 §3.2、§4.1](https://arxiv.org/html/2602.06036v2#S4.SS1)
+
 ### 1.2 张量形状
 
 以单条请求（$B=1$）为例，保留 batch 轴。$T$ 是 anchor 之前已处理的前缀长度，首轮等于 prompt 长度。当前块有 1 个 anchor 和 $K$ 个掩码，总长 $S=K+1$。这里取目标与草稿隐藏宽度 $d_t=d$，草稿直接复用目标的 embedding 和 LM head。$|\mathcal V|$ 表示词表大小。
