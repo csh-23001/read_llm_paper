@@ -119,3 +119,44 @@ $$
 
 - [[Masked-Diffusion]] 同样可以直接从干净样本抽到第 $t$ 步。它的 $\bar\alpha_t$ 表示一个词仍然可见的概率；图像 DDPM 中，$\sqrt{\bar\alpha_t}$ 是每个像素保留的信号系数。
 - [[DFlash - Block Diffusion for Flash Speculative Decoding]] 在已知前缀条件下从掩码块预测草稿 token。它展示了离散去噪在推测解码中的用法，可以和这里从高斯噪声反复更新像素的过程对照。
+
+## 答疑
+
+### 为什么连续加噪 t 步，可以用一份高斯噪声直接得到第 t 步的样本？
+
+**先展开两步，看清原图和每份噪声各自经历了什么**。固定原图 $x_0$，记 $\alpha_s=1-\beta_s$，每一步独立抽取 $z_s\sim\mathcal N(0,I)$。把第一步的 $x_1$ 代入第二步：
+
+$$
+\begin{aligned}
+x_1 &= \sqrt{\alpha_1}\,x_0+\sqrt{\beta_1}\,z_1,\\
+x_2 &= \sqrt{\alpha_2}\,x_1+\sqrt{\beta_2}\,z_2\\
+    &= \sqrt{\alpha_2\alpha_1}\,x_0
+       +\underbrace{\sqrt{\alpha_2\beta_1}\,z_1+\sqrt{\beta_2}\,z_2}_{\text{两步累积的噪声}}.
+\end{aligned}
+$$
+
+原图被缩小了两次，第一步的噪声也被第二步缩小了一次。由于 $z_1,z_2$ 是独立标准高斯向量，它们的加权和仍是零均值高斯。看其中任意一个坐标，乘以系数 $c$ 会让方差乘以 $c^2$，独立噪声的方差再相加。因此两步累积的噪声方差为
+
+$$
+\alpha_2\beta_1+\beta_2
+=\alpha_2(1-\alpha_1)+(1-\alpha_2)
+=1-\alpha_1\alpha_2.
+$$
+
+**推广到第 $t$ 步**。原图每走一步都乘一次 $\sqrt{\alpha_s}$，最后的系数为 $\sqrt{\bar\alpha_t}$，其中 $\bar\alpha_t=\prod_{s=1}^t\alpha_s$。再看噪声，令 $V_t$ 表示累积噪声在一个坐标上的方差。起初 $V_0=0$。第 $t$ 步把旧噪声乘以 $\sqrt{\alpha_t}$，再加入方差为 $\beta_t$ 的独立新噪声，所以
+
+$$
+V_t=\alpha_t V_{t-1}+\beta_t
+=\alpha_t V_{t-1}+1-\alpha_t.
+$$
+
+移项得 $1-V_t=\alpha_t(1-V_{t-1})$。从 $1-V_0=1$ 开始连乘，得到 $1-V_t=\bar\alpha_t$，即 $V_t=1-\bar\alpha_t$。
+
+各坐标的噪声独立且服从高斯分布，因此整份累积噪声服从 $\mathcal N(0,(1-\bar\alpha_t)I)$。用标准高斯向量乘以它的**标准差**就能采到这个分布，这给出了公式中的第二个平方根：
+
+$$
+\boxed{x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\epsilon},
+\qquad \epsilon\sim\mathcal N(0,I).
+$$
+
+这里的 $\epsilon$ 可以理解为把前 $t$ 步累积的噪声除以 $\sqrt{1-\bar\alpha_t}$ 后得到的标准化噪声。训练时给定 $x_0$ 和抽中的时间步 $t$，直接新抽一份 $\epsilon$，得到的 $x_t$ 与逐步加噪到该时刻具有相同的条件分布 $q(x_t\mid x_0)$。
