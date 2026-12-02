@@ -152,11 +152,21 @@ $$
 
 移项得 $1-V_t=\alpha_t(1-V_{t-1})$。从 $1-V_0=1$ 开始连乘，得到 $1-V_t=\bar\alpha_t$，即 $V_t=1-\bar\alpha_t$。
 
-各坐标的噪声独立且服从高斯分布，因此整份累积噪声服从 $\mathcal N(0,(1-\bar\alpha_t)I)$。用标准高斯向量乘以它的**标准差**就能采到这个分布，这给出了公式中的第二个平方根：
+**把逐步加噪的等式直接改写成目标形式**。第 $s$ 步加入 $\sqrt{\beta_s}\,z_s$，从第 $s+1$ 步到第 $t$ 步，它和图像一起被逐步缩小。把每一份噪声都写出来，递推式就展开为
+
+$$
+x_t=\sqrt{\bar\alpha_t}\,x_0+
+\underbrace{\sum_{s=1}^t
+\sqrt{\beta_s}\left(\prod_{j=s+1}^t\sqrt{\alpha_j}\right)z_s}_{\displaystyle n_t}.
+$$
+
+这里 $n_t$ 是这次加噪实际累积的噪声。最后一项 $s=t$ 的乘积为空，取值为 $1$，所以这一项恰好是刚加入的 $\sqrt{\beta_t}\,z_t$。
+
+现在只改写 $n_t$。上面已推出 $n_t\sim\mathcal N(0,(1-\bar\alpha_t)I)$。对于 $t\ge 1$，把它除以标准差，**定义** $\epsilon=n_t/\sqrt{1-\bar\alpha_t}$，于是 $\epsilon\sim\mathcal N(0,I)$。把刚除掉的系数乘回来，就有 $n_t=\sqrt{1-\bar\alpha_t}\,\epsilon$。将这个等式原样代回 $x_t=\sqrt{\bar\alpha_t}\,x_0+n_t$，得到
 
 $$
 \boxed{x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\epsilon},
 \qquad \epsilon\sim\mathcal N(0,I).
 $$
 
-这里的 $\epsilon$ 可以理解为把前 $t$ 步累积的噪声除以 $\sqrt{1-\bar\alpha_t}$ 后得到的标准化噪声。训练时给定 $x_0$ 和抽中的时间步 $t$，直接新抽一份 $\epsilon$，得到的 $x_t$ 与逐步加噪到该时刻具有相同的条件分布 $q(x_t\mid x_0)$。
+训练时给定 $x_0$ 和抽中的时间步 $t$，直接新抽一份 $\epsilon$，得到的 $x_t$ 与逐步加噪到该时刻具有相同的条件分布 $q(x_t\mid x_0)$。
