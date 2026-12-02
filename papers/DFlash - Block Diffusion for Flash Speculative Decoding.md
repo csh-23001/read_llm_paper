@@ -188,19 +188,37 @@ $$
 - **词表预测**。将草稿输出 $[B,NS,d]$ 恢复为 $[B,N,S,d]$。每块跳过首位 anchor，有效隐藏向量为 $[B,N,K,d]$，经 LM head 得到 $[B,N,K,|\mathcal V|]$ 的逻辑 logits。
 - **归约**。按 $[B,N,K]$ 的标签逐位置计算交叉熵，词表轴消去，得到 $[B,N,K]$。长度为 $K$ 的位置权重沿最后一轴相乘，再对 batch、块和有效预测位置汇总成一个标量。图 4 的例子每条序列有 $3\times3=9$ 个预测位置参与损失。
 
-## 3. 块扩散的一步去噪
+## 3. 块扩散怎样加噪与去噪
 
-DFlash 用**离散掩码去噪**训练草稿模型。训练和推理共享同一个任务，即给定前缀和 anchor，一次预测块里所有被遮住的位置。相关背景见 [[Diffusion-Language-Model]]。“噪声”指待预测位置上的 token 身份被一个特殊 ID 取代，记这个 ID 为 $M$。图 2 中，目标模型读过前缀 “Diffusion is good”，选出首个 token “for”。这个已知 token 就是 anchor $a$。块中剩余的三个位置都从掩码开始。[论文 §4.1 与图 2](https://arxiv.org/html/2602.06036v2#S4.SS1)
+这里的“加噪”发生在查 embedding **之前**。把某个位置的 token ID 换成特殊 ID $M=\mathrm{[MASK]}$，位置还在，原来是什么词的信息被遮住了。DFlash 训练时直接把 anchor 后的所有位置变成 $M$，推理时从同样的掩码块起草。要理解这个设计，可以先看普通掩码扩散怎样逐步走到“全部遮住”这个状态。[DFlash §4.1–4.2](https://arxiv.org/html/2602.06036v2#S4.SS1)
 
-### 3.1 训练时构造掩码块
+### 3.1 普通掩码扩散怎样逐步加噪
 
-设干净块为 $b=(a,y_1,y_2,y_3)$。保留首位，把三个后续 token 一起替换为 $M$，得到 $\tilde b=(a,M,M,M)$。草稿看到的是 $\tilde b$ 和 anchor 之前的目标上下文特征 $C$，三个原始 ID 留作各自位置的交叉熵标签。训练时随机抽取 anchor 的位置，每个块都遮住 anchor 后的全部待预测位置。[论文 §4.2 与图 4](https://arxiv.org/html/2602.06036v2#S4.SS2)
+借用图 2 的四个位置做例子。固定已知的 anchor “for”，只对后面的三个位置加噪。设 $\beta_t$ 是**上一步还可见的 token 在第 $t$ 步被遮住的概率**。每个可见位置独立抽一次。已经是 $M$ 的位置继续保持 $M$，这就是“吸收态”的意思。以下取 $\beta_1=\tfrac12,\ \beta_2=\tfrac12,\ \beta_3=1$ 来演示一条可能的轨迹。[MDLM §3.2.1](https://arxiv.org/html/2406.07524v2#S3.SS2.SSS1)
 
-训练时也只做一次草稿前向，读出每个掩码位置分给原始 token 的概率。将这些概率代入 §2.1 的加权交叉熵，反向传播求出梯度，再由优化器更新草稿参数。
+1. **第 0 步**。干净块是 $(\text{for},\text{speculative},\text{decoding},\mathrm{EOS})$。
+2. **第 1 步**。三个后缀位置各有 $1/2$ 的概率被遮住。假设这次只遮住了 “decoding”，得到 $(\text{for},\text{speculative},M,\mathrm{EOS})$。
+3. **第 2 步**。只对仍可见的 “speculative” 和 $\mathrm{EOS}$ 再各抽一次。假设这次只遮住 $\mathrm{EOS}$，得到 $(\text{for},\text{speculative},M,M)$。
+4. **第 3 步**。令 $\beta_3=1$，最后可见的 “speculative” 一定被遮住，得到 $(\text{for},M,M,M)$。
 
-### 3.2 推理时一步还原候选块
+为什么连续两步各遮 $1/2$，第二步结束时单个位置被遮住的概率是 $3/4$？因为它要连续两次都保留下来，才能继续可见，概率为 $(1-\beta_1)(1-\beta_2)=1/4$。这个 $3/4$ 是**指定位置**的累计掩码概率。一条具体轨迹每步可以遮住零个、一个或多个位置。从逐步加噪到反向采样和训练损失的完整推导见 [[Masked-Diffusion]]。
 
-此时 $y_1,y_2,y_3$ 仍未知，直接以 $\tilde b=(\text{for},M,M,M)$ 为输入。令 $E$ 为共享的 token embedding，$f_\theta$ 为草稿 Transformer。它读取四个块内位置和各层注入的前缀 K/V，输出这些位置的最终隐藏向量。按单块、行向量记法，
+### 3.2 DFlash 训练时直接构造全掩码后缀
+
+图 4 中，每个 epoch 从回答里随机选择 anchor。**一旦 anchor 和块长确定，哪些位置被遮住就完全确定了**。设块长 $S=K+1$，干净块为 $b=(a,y_1,\ldots,y_K)$。草稿输入 $\tilde b$ 和监督标签按位置构造。
+
+$$
+\tilde b_0=a,\qquad
+\tilde b_j=M,\quad \mathrm{label}_j=y_j\quad (1\le j\le K).
+$$
+
+套回上例，训练数据直接给出输入 $(\text{for},M,M,M)$ 和三个标签 $(\text{speculative},\text{decoding},\mathrm{EOS})$。用 §3.1 的记号理解，这个输入等价于对后缀做一次 $\beta_1=1$ 的加噪。论文的训练流程直接生成这个终态，跳过部分遮住的中间块，也无需抽取扩散时间步 $t$。这样草稿每次练习的，恰好就是推理时只知道 anchor 和前缀、整个后缀都要猜的情形。[DFlash §4.2 与图 4](https://arxiv.org/html/2602.06036v2#S4.SS2)
+
+加噪到这里已经完成。接下来才调用草稿网络，让它根据 $\tilde b$ 和 anchor 之前的目标上下文特征 $C$，在一次前向中预测各个 $y_j$。训练时按 §2.1 的加权交叉熵计算损失，其中 $j$ 表示 token 离 anchor 有多远。
+
+### 3.3 推理时一步还原候选块
+
+图 2 中，目标模型读过前缀 “Diffusion is good”，选出 “for” 作为 anchor。此时 $y_1,y_2,y_3$ 仍未知，直接以 $\tilde b=(\text{for},M,M,M)$ 为输入。令 $E$ 为共享的 token embedding，$f_\theta$ 为草稿 Transformer。它读取四个块内位置和各层注入的前缀 K/V，输出这些位置的最终隐藏向量。按单块、行向量记法，
 
 $$
 (h_0,h_1,h_2,h_3)=f_\theta(E(\tilde b),C),\qquad

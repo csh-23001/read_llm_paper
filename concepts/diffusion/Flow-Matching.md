@@ -23,10 +23,10 @@ $$
 z_t = t\, x + (1 - t)\, \epsilon,\quad t \in [0, 1]
 $$
 
-对应的真实速度场（target velocity）：
+固定这一次抽到的起点 $\epsilon$ 和终点 $x$，对 $t$ 求导，得到这条直线的训练目标速度 $u$：
 
 $$
-v(z_t, t) = \frac{d z_t}{dt} = x - \epsilon
+u = \frac{d z_t}{dt} = x - \epsilon
 $$
 
 训练目标（v-prediction）：
@@ -35,7 +35,19 @@ $$
 \mathcal{L}_{\text{FM}} = \mathbb{E}_{t, x, \epsilon}\, \| v_\theta(z_t, t) - (x - \epsilon) \|^2
 $$
 
-也可以参数化为预测干净样本 $x$（**x-prediction**）或噪声 $\epsilon$，三者通过 $v(z_t, t) = (x - z_t)/(1-t)$ 等关系互推。
+### 为什么用干净样本也能算出速度？
+
+$t=0$ 时在噪声 $\epsilon$，$t=1$ 时到达干净样本 $x$。沿这条直线匀速前进，在时刻 $t$ 到终点还差多少？用终点减去当前位置，代入插值式：
+
+$$
+x-z_t=x-[t x+(1-t)\epsilon]=(1-t)(x-\epsilon)=(1-t)u.
+$$
+
+所以 $t<1$ 时，$u=(x-z_t)/(1-t)$：**剩余位移除以剩余时间，就是这条直线的速度**。例如 $\epsilon=2$、$x=10$，在 $t=0.75$ 时走到 $z_t=8$。还差 $2$，还剩 $0.25$ 个时间单位，速度就是 $2/0.25=8$，与 $10-2$ 一致。
+
+“三者”指速度、干净样本和起点噪声。给定 $z_t,t$，向前走剩下的时间可得 $x=z_t+(1-t)u$，向后退去已经走过的时间可得 $\epsilon=z_t-tu$。因此预测干净样本 $\hat x_\theta$ 时可用 $(\hat x_\theta-z_t)/(1-t)$ 换算速度（$t<1$）；预测噪声 $\hat\epsilon_\theta$ 时可用 $(z_t-\hat\epsilon_\theta)/t$ 换算速度（$t>0$）。
+
+训练时知道抽到的两个端点，可以直接计算目标 $u$。生成时网络只看到 $z_t,t$，许多端点对都可能经过这里。平方误差下，理想的速度预测是这些轨迹在此处的条件平均 $\mathbb E[u\mid z_t,t]$。上面的换算对条件平均也成立，因为给定 $z_t,t$ 后，换算式对预测量是线性的加减和缩放。
 
 ## 采样
 
@@ -44,7 +56,7 @@ $$
 
 ## 与 score / DDPM 的关系
 
-- DDPM 的 $\epsilon$-prediction、score matching 的 $\nabla \log p_t$，都能通过 $v(z_t, t) = (x - z_t)/(1-t)$ 类似关系互相 reparameterize。
+- [[DDPM]] 也可以在预测噪声与预测干净样本之间换算，具体系数由它的加噪公式决定。上面的 $1-t$ 来自本笔记选用的线性插值。
 - FM 的好处是**插值路径自由**（不限于 VP/VE SDE 决定的曲线），且天然兼容连续时间。
 
 ## 被哪些论文使用 / 变体
