@@ -116,13 +116,7 @@ DFlash 还改变了训练权重。上节的 $r_t$ 取决于**扩散时间**，�
 
 ## 连续高斯扩散怎样加噪
 
-经典图像 DDPM 在连续向量上做扩散。设 $u_0$ 是干净图像向量，每步独立抽取标准高斯噪声 $\epsilon_t\sim\mathcal N(0,I)$，并设 $0<\beta_t<1$。一步更新为 $u_t=\sqrt{1-\beta_t}\,u_{t-1}+\sqrt{\beta_t}\,\epsilon_t$。仍记 $\bar\alpha_t=\prod_{s=1}^{t}(1-\beta_s)$。递推时原信号的系数逐步相乘，变成 $\sqrt{\bar\alpha_t}$。条件于 $u_0$，独立噪声的方差相加，每一维的方差为
-
-$$
-(1-\beta_t)(1-\bar\alpha_{t-1})+\beta_t=1-\bar\alpha_t.
-$$
-
-因此任意 $t$ 都可以用一次标准高斯抽样得到 $u_t=\sqrt{\bar\alpha_t}\,u_0+\sqrt{1-\bar\alpha_t}\,\epsilon$。当 $\bar\alpha_t$ 接近零，图像接近纯噪声。这里的 $\bar\alpha_t$ 控制连续信号的强度。在前面的文本例子里，$\bar\alpha_t$ 控制离散词仍然可见的概率。[DDPM §2，式 (2)、(4)](https://arxiv.org/pdf/2006.11239#page=2)
+在 [[DDPM]] 中，原像素值乘以 $\sqrt{\bar\alpha_t}$，再叠加方差为 $1-\bar\alpha_t$ 的高斯噪声。这里的掩码过程则以概率 $\bar\alpha_t$ 完整保留一个词，以概率 $1-\bar\alpha_t$ 把它换成掩码。两种过程都能直接从干净样本抽到第 $t$ 步。
 
 ## 张量形状
 
